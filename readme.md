@@ -10,7 +10,6 @@ running docker container:
 ```bash
 docker run -it --gpus all --shm-size=16G \
   -v $(pwd)/weights/ulip_models:/app/ULIP/ulip_models \
-  -v $(pwd)/weights/initialize_models:/app/ULIP/data/initialize_models \
   ulip2_encoder
 ```
 
@@ -19,7 +18,6 @@ optionally, mount a payload folder to access the files you wish to encode (or yo
 ```bash
 docker run -it --gpus all --shm-size=16G \
   -v $(pwd)/weights/ulip_models:/app/ULIP/ulip_models \
-  -v $(pwd)/weights/initialize_models:/app/ULIP/data/initialize_models \
   -v $(pwd)/payload:/app/ULIP/payload \
   ulip2_encoder
 ```
