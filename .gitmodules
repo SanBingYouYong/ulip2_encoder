@@ -1,0 +1,3 @@
+[submodule "ULIP"]
+	path = ULIP
+	url = https://github.com/salesforce/ULIP
