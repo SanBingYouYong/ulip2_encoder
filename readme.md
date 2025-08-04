@@ -31,6 +31,8 @@ Download the pretrained model weights (in total ~10G) from [sfxx/ulip huggingfac
 ```bash
 bash ./download_models.sh
 ```
+- uses `ULIP-2-PointBERT-10k-xyzrgb-pc-vit_g-objaverse_shapenet-pretrained.pt` by default
+- also credits to the OpenCLIP ViT model ULIP2 uses: [`laion/CLIP-ViT-bigG-14-laion2B-39B-b160k`](https://huggingface.co/laion/CLIP-ViT-bigG-14-laion2B-39B-b160k)
 
 ### 2. Build Docker Image
 
