@@ -5,16 +5,22 @@ This module provides functionality to encode 3D models (.obj files or point clou
 and text descriptions using ULIP2 for similarity-based retrieval.
 
 Usage examples:
-1. Encode a single OBJ file:
+1. Encode a single OBJ file (saves embedding next to the file):
+   python ulip2_encoder.py --obj_file model.obj
+
+2. Encode a single OBJ file to specific directory:
    python ulip2_encoder.py --obj_file model.obj --output_dir embeddings/
 
-2. Encode all OBJ files in a directory:
+3. Encode all OBJ files in a directory (saves embeddings next to original files):
+   python ulip2_encoder.py --obj_dir models/
+
+4. Encode all OBJ files in a directory to specific output directory:
    python ulip2_encoder.py --obj_dir models/ --output_dir embeddings/
 
-3. Encode text descriptions:
-   python ulip2_encoder.py --text "a red chair" --output_dir embeddings/
+5. Encode text description:
+   python ulip2_encoder.py --text "a red chair"
 
-4. Compare 3D model with text:
+6. Compare 3D model with text:
    python ulip2_encoder.py --obj_file model.obj --text "a chair" --compare
 """
 
@@ -320,7 +326,8 @@ def encode_directory(encoder: ULIP2Encoder, input_dir: str, output_dir: str,
         output_dir: Directory to save embeddings
         file_extensions: List of file extensions to process
     """
-    os.makedirs(output_dir, exist_ok=True)
+    if output_dir != input_dir:
+        os.makedirs(output_dir, exist_ok=True)
     
     # Find all 3D files
     files = []
@@ -339,8 +346,14 @@ def encode_directory(encoder: ULIP2Encoder, input_dir: str, output_dir: str,
                 embedding = encoder.encode_pointcloud_file(str(file_path))
             
             # Save embedding
-            relative_path = file_path.relative_to(input_dir)
-            output_path = Path(output_dir) / f"{relative_path.stem}.npy"
+            if output_dir == input_dir:
+                # Save next to the original file
+                output_path = file_path.parent / f"{file_path.stem}_embedding.npy"
+            else:
+                # Save in output directory with same structure
+                relative_path = file_path.relative_to(input_dir)
+                output_path = Path(output_dir) / f"{relative_path.stem}.npy"
+            
             output_path.parent.mkdir(parents=True, exist_ok=True)
             np.save(output_path, embedding)
             
@@ -370,8 +383,8 @@ def main():
     parser.add_argument('--text', type=str, help='Text description to encode')
     
     # Output arguments
-    parser.add_argument('--output_dir', type=str, default='embeddings',
-                       help='Directory to save embeddings')
+    parser.add_argument('--output_dir', type=str, default=None,
+                       help='Directory to save embeddings (default: save next to input file)')
     parser.add_argument('--output_file', type=str, help='Specific output file for single embedding')
     
     # Comparison arguments
@@ -411,8 +424,13 @@ def main():
         
     elif args.obj_dir:
         # Encode directory
-        encode_directory(encoder, args.obj_dir, args.output_dir)
-        print(f"Encoded all files in {args.obj_dir}, saved to {args.output_dir}")
+        if args.output_dir:
+            encode_directory(encoder, args.obj_dir, args.output_dir)
+            print(f"Encoded all files in {args.obj_dir}, saved to {args.output_dir}")
+        else:
+            # Save embeddings next to original files
+            encode_directory(encoder, args.obj_dir, args.obj_dir)
+            print(f"Encoded all files in {args.obj_dir}, saved embeddings next to original files")
         
     elif args.obj_file:
         # Encode single OBJ file
@@ -421,9 +439,14 @@ def main():
         if args.output_file:
             output_path = args.output_file
         else:
-            os.makedirs(args.output_dir, exist_ok=True)
             filename = Path(args.obj_file).stem
-            output_path = os.path.join(args.output_dir, f"{filename}_embedding.npy")
+            if args.output_dir:
+                os.makedirs(args.output_dir, exist_ok=True)
+                output_path = os.path.join(args.output_dir, f"{filename}_embedding.npy")
+            else:
+                # Save next to the input file
+                input_dir = os.path.dirname(args.obj_file)
+                output_path = os.path.join(input_dir, f"{filename}_embedding.npy")
         
         np.save(output_path, embedding)
         print(f"Embedding saved to {output_path}")
@@ -436,9 +459,14 @@ def main():
         if args.output_file:
             output_path = args.output_file
         else:
-            os.makedirs(args.output_dir, exist_ok=True)
             filename = Path(args.pc_file).stem
-            output_path = os.path.join(args.output_dir, f"{filename}_embedding.npy")
+            if args.output_dir:
+                os.makedirs(args.output_dir, exist_ok=True)
+                output_path = os.path.join(args.output_dir, f"{filename}_embedding.npy")
+            else:
+                # Save next to the input file
+                input_dir = os.path.dirname(args.pc_file)
+                output_path = os.path.join(input_dir, f"{filename}_embedding.npy")
         
         np.save(output_path, embedding)
         print(f"Embedding saved to {output_path}")
@@ -451,11 +479,16 @@ def main():
         if args.output_file:
             output_path = args.output_file
         else:
-            os.makedirs(args.output_dir, exist_ok=True)
             # Create safe filename from text
             safe_filename = "".join(c for c in args.text if c.isalnum() or c in (' ', '-', '_')).rstrip()
             safe_filename = safe_filename.replace(' ', '_')[:50]  # Limit length
-            output_path = os.path.join(args.output_dir, f"{safe_filename}_text_embedding.npy")
+            
+            if args.output_dir:
+                os.makedirs(args.output_dir, exist_ok=True)
+                output_path = os.path.join(args.output_dir, f"{safe_filename}_text_embedding.npy")
+            else:
+                # Save in current directory
+                output_path = f"{safe_filename}_text_embedding.npy"
         
         np.save(output_path, embedding)
         print(f"Text embedding saved to {output_path}")
