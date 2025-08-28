@@ -45,3 +45,11 @@ RUN chmod +x apply_patches_to_ulip.sh && \
 # our code
 COPY ulip2_encoder.py /app/ULIP/ulip2_encoder.py
 
+# Copy FastAPI service
+COPY ulip2_service.py /app/ULIP/ulip2_service.py
+
+# Expose port
+EXPOSE 8003
+
+# Run service by default
+CMD ["python", "ulip2_service.py"]
