@@ -2,6 +2,8 @@
 
 A containerized [ULIP2](https://github.com/salesforce/ULIP) (Unified Language-Image-Point cloud) encoder for generating embeddings from 3D models, point clouds, and text descriptions. This tool enables multimodal similarity search and retrieval tasks between 3D geometry and natural language.
 
+**NOTE: To run it as a containerized local server with additional functionalities, check the `server` branch!**
+
 ## Features
 
 - **Multi-format 3D Support**: Accepts `.npy`, `.obj` files and more
