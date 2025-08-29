@@ -22,6 +22,15 @@ Usage examples:
 
 6. Compare 3D model with text:
    python ulip2_encoder.py --obj_file model.obj --text "a chair" --compare
+
+7. Compare two OBJ files:
+   python ulip2_encoder.py --compare_obj model1.obj model2.obj
+
+8. Compare two 3D files (any supported format):
+   python ulip2_encoder.py --compare_3d model1.obj model2.ply
+
+9. Compare two OBJ files and save embeddings:
+   python ulip2_encoder.py --compare_obj model1.obj model2.obj --output_dir embeddings/
 """
 
 import argparse
@@ -36,6 +45,8 @@ import open3d as o3d
 import json
 from tqdm import tqdm
 from collections import OrderedDict
+import hashlib
+import random
 
 # Add parent directory to Python path to access ULIP modules (when run from parent dir)
 script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -52,8 +63,35 @@ from data.dataset_3d import pc_normalize
 class OBJProcessor:
     """Handles processing of OBJ files to point clouds."""
     
-    def __init__(self, num_points: int = 10000):
+    def __init__(self, num_points: int = 10000, random_seed: int = 42):
         self.num_points = num_points
+        self.random_seed = random_seed
+        # Set random seed for numpy operations
+        np.random.seed(random_seed)
+    
+    def _deterministic_sample(self, points: np.ndarray, n_samples: int, seed: int) -> np.ndarray:
+        """
+        Deterministic sampling based on point coordinates and seed.
+        This avoids randomness by using the hash of coordinates.
+        """
+        if len(points) <= n_samples:
+            return points
+        
+        # Create deterministic indices based on point coordinates and seed
+        # Hash each point's coordinates combined with the seed
+        point_hashes = []
+        for i, point in enumerate(points):
+            # Create a hash from coordinates + seed + index
+            coord_str = f"{point[0]:.6f},{point[1]:.6f},{point[2]:.6f},{seed},{i}"
+            hash_val = int(hashlib.md5(coord_str.encode()).hexdigest()[:8], 16)
+            point_hashes.append((hash_val, i))
+        
+        # Sort by hash and take the first n_samples
+        point_hashes.sort()
+        selected_indices = [idx for _, idx in point_hashes[:n_samples]]
+        selected_indices.sort()  # Sort indices for additional determinism
+        
+        return points[selected_indices]
     
     def load_obj_to_pointcloud(self, obj_path: str) -> np.ndarray:
         """
@@ -74,16 +112,50 @@ class OBJProcessor:
             
             # Sample points from the mesh surface
             if len(mesh.triangles) > 0:
-                # Sample points from mesh surface
-                point_cloud = mesh.sample_points_uniformly(number_of_points=self.num_points)
+                # Use vertices-based sampling for better determinism
+                vertices = np.asarray(mesh.vertices)
+                if len(vertices) >= self.num_points:
+                    # Use deterministic hash-based sampling
+                    points = self._deterministic_sample(vertices, self.num_points, self.random_seed)
+                else:
+                    # If not enough vertices, try mesh sampling with deterministic post-processing
+                    try:
+                        # Use a larger sample size for better coverage
+                        sample_size = max(self.num_points * 3, 30000)
+                        point_cloud_temp = mesh.sample_points_uniformly(number_of_points=sample_size, use_triangle_normal=False)
+                        sampled_points = np.asarray(point_cloud_temp.points)
+                        
+                        if len(sampled_points) >= self.num_points:
+                            # Apply deterministic sampling to the mesh-sampled points
+                            points = self._deterministic_sample(sampled_points, self.num_points, self.random_seed)
+                        else:
+                            # Fallback: combine vertices and sampled points
+                            all_points = np.vstack([vertices, sampled_points]) if len(sampled_points) > 0 else vertices
+                            if len(all_points) >= self.num_points:
+                                points = self._deterministic_sample(all_points, self.num_points, self.random_seed)
+                            else:
+                                # Pad with repeated points
+                                repeat_factor = (self.num_points // len(all_points)) + 1
+                                points = np.tile(all_points, (repeat_factor, 1))[:self.num_points]
+                    except:
+                        # Fallback to vertices only
+                        if len(vertices) > 0:
+                            repeat_factor = (self.num_points // len(vertices)) + 1
+                            points = np.tile(vertices, (repeat_factor, 1))[:self.num_points]
+                        else:
+                            # Last resort: create a default point cloud
+                            points = np.zeros((self.num_points, 3))
+                
+                point_cloud = o3d.geometry.PointCloud()
+                point_cloud.points = o3d.utility.Vector3dVector(points)
             else:
                 # If no faces, just use vertices
                 vertices = np.asarray(mesh.vertices)
                 if len(vertices) >= self.num_points:
-                    # Randomly sample points
-                    indices = np.random.choice(len(vertices), self.num_points, replace=False)
+                    # Use deterministic hash-based sampling
+                    points = self._deterministic_sample(vertices, self.num_points, self.random_seed)
                     point_cloud = o3d.geometry.PointCloud()
-                    point_cloud.points = o3d.utility.Vector3dVector(vertices[indices])
+                    point_cloud.points = o3d.utility.Vector3dVector(points)
                 else:
                     # Upsample by repeating points
                     repeat_factor = (self.num_points // len(vertices)) + 1
@@ -107,7 +179,9 @@ class OBJProcessor:
             
         except Exception as e:
             print(f"Error loading {obj_path}: {str(e)}")
-            # Return a default point cloud if loading fails
+            # Return a deterministic default point cloud if loading fails
+            # Use seed to generate deterministic coordinates
+            np.random.seed(self.random_seed)
             default_points = np.random.randn(self.num_points, 3) * 0.1
             default_points = pc_normalize(default_points)
             # Add dummy RGB channels (0.5, 0.5, 0.5) for gray
@@ -146,8 +220,8 @@ class OBJProcessor:
             
             # Ensure we have the right number of points
             if len(points) > self.num_points:
-                indices = np.random.choice(len(points), self.num_points, replace=False)
-                points = points[indices]
+                # Use deterministic hash-based sampling instead of random
+                points = self._deterministic_sample(points, self.num_points, self.random_seed)
             elif len(points) < self.num_points:
                 # Upsample by repeating points
                 repeat_factor = (self.num_points // len(points)) + 1
@@ -160,7 +234,8 @@ class OBJProcessor:
             
         except Exception as e:
             print(f"Error loading point cloud {pc_path}: {str(e)}")
-            # Return default point cloud
+            # Return deterministic default point cloud
+            np.random.seed(self.random_seed)
             default_points = np.random.randn(self.num_points, 3) * 0.1
             default_points = pc_normalize(default_points)
             # Add dummy RGB channels (0.5, 0.5, 0.5) for gray
@@ -172,7 +247,7 @@ class OBJProcessor:
 class ULIP2Encoder:
     """ULIP2-based encoder for 3D models and text."""
     
-    def __init__(self, model_path: str, device: str = 'cuda', num_points: int = 10000):
+    def __init__(self, model_path: str, device: str = 'cuda', num_points: int = 10000, random_seed: int = 42):
         """
         Initialize the ULIP2 encoder.
         
@@ -180,15 +255,46 @@ class ULIP2Encoder:
             model_path: Path to the pretrained ULIP2 model
             device: Device to run the model on ('cuda' or 'cpu')
             num_points: Number of points to sample from 3D models
+            random_seed: Random seed for deterministic behavior
         """
         self.device = device
         self.num_points = num_points
-        self.obj_processor = OBJProcessor(num_points)
+        self.random_seed = random_seed
+        
+        # Set random seeds for deterministic behavior
+        self._set_random_seeds(random_seed)
+        
+        self.obj_processor = OBJProcessor(num_points, random_seed)
         self.tokenizer = SimpleTokenizer()
         
         # Load the model
         self.model = self._load_model(model_path)
         self.model.eval()
+    
+    def _set_random_seeds(self, seed: int):
+        """Set random seeds for all libraries to ensure deterministic behavior."""
+        import random
+        import os
+        
+        # Set Python random seed
+        random.seed(seed)
+        
+        # Set NumPy random seed
+        np.random.seed(seed)
+        
+        # Set PyTorch random seeds
+        torch.manual_seed(seed)
+        torch.cuda.manual_seed(seed)
+        torch.cuda.manual_seed_all(seed)
+        
+        # Set PyTorch to deterministic mode
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+        torch.use_deterministic_algorithms(True, warn_only=True)
+        
+        # Set additional environment variables for determinism
+        os.environ['PYTHONHASHSEED'] = str(seed)
+        os.environ['CUBLAS_WORKSPACE_CONFIG'] = ':4096:8'
         
     def _load_model(self, model_path: str):
         """Load the ULIP2 model from checkpoint."""
@@ -223,6 +329,9 @@ class ULIP2Encoder:
         Returns:
             Embedding vector as numpy array
         """
+        # Reset random seeds before encoding for deterministic behavior
+        self._set_random_seeds(self.random_seed)
+        
         # Ensure correct shape and type
         if points.shape[1] < 3:
             raise ValueError("Point cloud must have at least 3 coordinates (XYZ)")
@@ -238,6 +347,9 @@ class ULIP2Encoder:
         
         # Convert to tensor
         pc_tensor = torch.from_numpy(points).float().unsqueeze(0).to(self.device)
+        
+        # Reset seeds again right before inference
+        self._set_random_seeds(self.random_seed)
         
         with torch.no_grad():
             # Encode point cloud
@@ -280,6 +392,10 @@ class ULIP2Encoder:
         Returns:
             Embedding vector as numpy array
         """
+        # Reset random seeds before processing for deterministic behavior
+        self._set_random_seeds(self.random_seed)
+        self.obj_processor = OBJProcessor(self.num_points, self.random_seed)
+        
         points = self.obj_processor.load_obj_to_pointcloud(obj_path)
         return self.encode_pointcloud(points)
     
@@ -293,6 +409,10 @@ class ULIP2Encoder:
         Returns:
             Embedding vector as numpy array
         """
+        # Reset random seeds before processing for deterministic behavior
+        self._set_random_seeds(self.random_seed)
+        self.obj_processor = OBJProcessor(self.num_points, self.random_seed)
+        
         points = self.obj_processor.load_pointcloud_file(pc_path)
         return self.encode_pointcloud(points)
     
@@ -310,6 +430,74 @@ class ULIP2Encoder:
         embed1_norm = embed1 / np.linalg.norm(embed1)
         embed2_norm = embed2 / np.linalg.norm(embed2)
         return float(np.dot(embed1_norm.flatten(), embed2_norm.flatten()))
+    
+    def compare_obj_files(self, obj_path1: str, obj_path2: str) -> Dict[str, Union[float, np.ndarray]]:
+        """
+        Compare two OBJ files by computing their embeddings and similarity.
+        
+        Args:
+            obj_path1: Path to the first OBJ file
+            obj_path2: Path to the second OBJ file
+            
+        Returns:
+            Dictionary containing similarity score and embeddings
+        """
+        print(f"Comparing {obj_path1} with {obj_path2}")
+        
+        # Encode both OBJ files
+        embed1 = self.encode_obj_file(obj_path1)
+        embed2 = self.encode_obj_file(obj_path2)
+        
+        # Compute similarity
+        similarity = self.compute_similarity(embed1, embed2)
+        
+        return {
+            'similarity': similarity,
+            'embedding1': embed1,
+            'embedding2': embed2,
+            'file1': obj_path1,
+            'file2': obj_path2
+        }
+    
+    def compare_3d_files(self, file_path1: str, file_path2: str) -> Dict[str, Union[float, np.ndarray]]:
+        """
+        Compare two 3D files (OBJ, PLY, PCD, etc.) by computing their embeddings and similarity.
+        
+        Args:
+            file_path1: Path to the first 3D file
+            file_path2: Path to the second 3D file
+            
+        Returns:
+            Dictionary containing similarity score and embeddings
+        """
+        print(f"Comparing {file_path1} with {file_path2}")
+        
+        # Determine encoding method for each file based on extension
+        ext1 = Path(file_path1).suffix.lower()
+        ext2 = Path(file_path2).suffix.lower()
+        
+        # Encode first file
+        if ext1 == '.obj':
+            embed1 = self.encode_obj_file(file_path1)
+        else:
+            embed1 = self.encode_pointcloud_file(file_path1)
+            
+        # Encode second file
+        if ext2 == '.obj':
+            embed2 = self.encode_obj_file(file_path2)
+        else:
+            embed2 = self.encode_pointcloud_file(file_path2)
+        
+        # Compute similarity
+        similarity = self.compute_similarity(embed1, embed2)
+        
+        return {
+            'similarity': similarity,
+            'embedding1': embed1,
+            'embedding2': embed2,
+            'file1': file_path1,
+            'file2': file_path2
+        }
 
 
 
@@ -375,6 +563,8 @@ def main():
                        help='Device to use for inference')
     parser.add_argument('--num_points', type=int, default=10000,
                        help='Number of points to sample from 3D models')
+    parser.add_argument('--random_seed', type=int, default=42,
+                       help='Random seed for deterministic behavior')
     
     # Input arguments
     parser.add_argument('--obj_file', type=str, help='Single OBJ file to encode')
@@ -390,6 +580,10 @@ def main():
     # Comparison arguments
     parser.add_argument('--compare', action='store_true',
                        help='Compare 3D model with text description')
+    parser.add_argument('--compare_obj', nargs=2, metavar=('FILE1', 'FILE2'),
+                       help='Compare two OBJ files and return similarity score')
+    parser.add_argument('--compare_3d', nargs=2, metavar=('FILE1', 'FILE2'),
+                       help='Compare two 3D files (OBJ, PLY, PCD, etc.) and return similarity score')
     
     args = parser.parse_args()
     
@@ -399,10 +593,54 @@ def main():
         print("Please download the ULIP2 model or specify the correct path")
         return
     
-    encoder = ULIP2Encoder(args.model_path, args.device, args.num_points)
+    encoder = ULIP2Encoder(args.model_path, args.device, args.num_points, args.random_seed)
     
     # Handle different modes
-    if args.compare:
+    if args.compare_obj:
+        # Compare two OBJ files
+        obj_path1, obj_path2 = args.compare_obj
+        if not os.path.exists(obj_path1):
+            print(f"Error: First OBJ file not found: {obj_path1}")
+            return
+        if not os.path.exists(obj_path2):
+            print(f"Error: Second OBJ file not found: {obj_path2}")
+            return
+        
+        result = encoder.compare_obj_files(obj_path1, obj_path2)
+        print(f"Similarity between '{obj_path1}' and '{obj_path2}': {result['similarity']:.4f}")
+        
+        # Optionally save embeddings if output directory is specified
+        if args.output_dir:
+            os.makedirs(args.output_dir, exist_ok=True)
+            embed1_path = os.path.join(args.output_dir, f"{Path(obj_path1).stem}_embedding.npy")
+            embed2_path = os.path.join(args.output_dir, f"{Path(obj_path2).stem}_embedding.npy")
+            np.save(embed1_path, result['embedding1'])
+            np.save(embed2_path, result['embedding2'])
+            print(f"Embeddings saved to {args.output_dir}")
+        
+    elif args.compare_3d:
+        # Compare two 3D files (any supported format)
+        file_path1, file_path2 = args.compare_3d
+        if not os.path.exists(file_path1):
+            print(f"Error: First 3D file not found: {file_path1}")
+            return
+        if not os.path.exists(file_path2):
+            print(f"Error: Second 3D file not found: {file_path2}")
+            return
+        
+        result = encoder.compare_3d_files(file_path1, file_path2)
+        print(f"Similarity between '{file_path1}' and '{file_path2}': {result['similarity']:.4f}")
+        
+        # Optionally save embeddings if output directory is specified
+        if args.output_dir:
+            os.makedirs(args.output_dir, exist_ok=True)
+            embed1_path = os.path.join(args.output_dir, f"{Path(file_path1).stem}_embedding.npy")
+            embed2_path = os.path.join(args.output_dir, f"{Path(file_path2).stem}_embedding.npy")
+            np.save(embed1_path, result['embedding1'])
+            np.save(embed2_path, result['embedding2'])
+            print(f"Embeddings saved to {args.output_dir}")
+        
+    elif args.compare:
         if not args.text or not (args.obj_file or args.pc_file):
             print("Error: --compare requires both --text and (--obj_file or --pc_file)")
             return
